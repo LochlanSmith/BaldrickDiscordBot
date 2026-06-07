@@ -1,0 +1,12 @@
+{
+  "name": "my-bot",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "dependencies": {
+    "better-sqlite3": "^12.6.2",
+    "discord.js": "^14.25.1",
+    "dotenv": "^16.6.1",
+    "sqlite": "^5.1.1",
+    "sqlite3": "^5.1.7"
+  }
+}
