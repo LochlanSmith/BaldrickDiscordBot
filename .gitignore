@@ -1,0 +1,10 @@
+# Dependencies
+node_modules/
+
+# Databases and logs
+*.db
+*.db-shm
+*.db-wal
+
+# OS/Binaries
+node
