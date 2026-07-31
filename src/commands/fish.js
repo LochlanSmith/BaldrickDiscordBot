@@ -2,7 +2,7 @@
 
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const db = require('../database.js');
-const rarityXpMapping = require('../../src/rarity_xp_mapping');
+const rarityXp = require('../rarity_xp_mapping');
 
 module.exports = {
     data: new SlashCommandBuilder()
