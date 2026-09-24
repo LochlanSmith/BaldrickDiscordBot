@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const db = require('../database.js');
-const { allItems } = require('../items/registry.js');
+const { getItem } = require('../items.js'); // Updated path
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -26,7 +26,7 @@ module.exports = {
         const itemId = interaction.options.getString('item_id').toLowerCase();
         const amount = interaction.options.getInteger('amount') || 1;
         
-        const itemData = allItems.find(i => i.id === itemId);
+        const itemData = getItem(itemId);
 
         if (!itemData) {
             return interaction.reply({ 
@@ -37,15 +37,12 @@ module.exports = {
 
         db.ensureUser(target.id, interaction.guildId);
 
-        // Loop the saveCatch function to match the requested amount
-        // Note: If you frequently give large amounts, consider adding a 
-        // db.addItems(userId, guildId, itemName, amount) function to your database.js
         for (let i = 0; i < amount; i++) {
             db.saveCatch(target.id, interaction.guildId, itemData.name);
         }
 
         await interaction.reply({
-            content: `✅ Gave **${amount}x** ${itemData.emoji} **${itemData.name}** to ${target.username}!`
+            content: `✅ Gave **${amount}x** ${itemData.emoji || ''} **${itemData.name}** to ${target.username}!`
         });
     },
 };

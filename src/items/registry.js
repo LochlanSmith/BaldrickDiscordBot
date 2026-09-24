@@ -5,34 +5,63 @@ const deepSeaFish = require('./fish/deep_sea.js');
 const junkItems = require('./junk.js');
 const miscItems = require('./misc.js');
 const treasureItems = require('./treasure.js');
-const chestItems = require('./chest.js'); // ADDED THIS IMPORT
+const chestItems = require('./chest.js');
+const logItems = require('./logs.js');
+const axeItems = require('./axes.js');
+const oreItems = require('./ores.js');
+const pickaxeItems = require('./pickaxes.js');
+const barItems = require('./bars.js');
+const foragingItems = require('./foraging.js');
+const foodItems = require('./food.js');
+const equipmentItems = require('./equipment.js');
 
 const listify = (data) => {
     if (!data) return [];
     return Array.isArray(data) ? data : Object.values(data);
 };
 
+// Raw Fish Arrays
+const rawFish = [
+    ...listify(lakeFish),
+    ...listify(riverFish),
+    ...listify(oceanFish),
+    ...listify(deepSeaFish)
+];
+
+// Dynamically generate cooked fish items so you don't have to write them manually
+const cookedFish = rawFish.map(fish => ({
+    id: `cooked_${fish.id}`,
+    name: `Cooked ${fish.name}`,
+    category: 'food',
+    value: Math.floor((fish.value || 10) * 1.8), // Auto-scale value
+    emoji: '🍖'
+}));
+
 const allItems = [
-    ...listify(lakeFish).map(i => ({ ...i, category: 'fish' })),
-    ...listify(riverFish).map(i => ({ ...i, category: 'fish' })),
-    ...listify(oceanFish).map(i => ({ ...i, category: 'fish' })),
-    ...listify(deepSeaFish).map(i => ({ ...i, category: 'fish' })),
+    ...rawFish.map(i => ({ ...i, category: 'fish' })),
+    ...cookedFish,
     ...listify(junkItems).map(i => ({ ...i, category: 'junk' })),
     ...listify(miscItems).map(i => ({ ...i, category: 'misc' })),
     ...listify(treasureItems).map(i => ({ ...i, category: 'treasure' })),
-    ...listify(chestItems).map(i => ({ ...i, category: 'loot' })) // ADDED THIS TO ARRAY
+    ...listify(chestItems).map(i => ({ ...i, category: 'loot' })),
+    ...listify(logItems).map(i => ({ ...i, category: 'log' })),
+    ...listify(axeItems).map(i => ({ ...i, category: 'tool' })),
+    ...listify(oreItems).map(i => ({ ...i, category: 'ore' })),
+    ...listify(pickaxeItems).map(i => ({ ...i, category: 'tool' })),
+    ...listify(barItems).map(i => ({ ...i, category: 'bar' })),
+    ...listify(foragingItems).map(i => ({ ...i, category: 'herb' })),
+    ...listify(foodItems).map(i => ({ ...i, category: 'food' })),
+    ...listify(equipmentItems).map(i => ({ ...i, category: 'equipment' }))
 ];
 
 const itemMap = new Map();
 
 allItems.forEach(item => {
-    // 1. Map by the internal ID (e.g., 'vampire_squid')
     if (item.id) {
         itemMap.set(item.id.toLowerCase(), item);
     }
-    // 2. Map by the Name (e.g., 'Vampire Squid') for database lookups
     if (item.name) {
-        itemMap.set(item.name, item);
+        itemMap.set(item.name.toLowerCase(), item);
     }
 });
 
@@ -42,9 +71,7 @@ allItems.forEach(item => {
  */
 const getItem = (searchString) => {
     if (!searchString) return null;
-    
-    // Try ID first (case-insensitive), then fallback to the exact name
-    return itemMap.get(searchString.toLowerCase()) || itemMap.get(searchString);
+    return itemMap.get(searchString.toLowerCase()) || null;
 };
 
 module.exports = {

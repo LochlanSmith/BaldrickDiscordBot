@@ -1,110 +1,110 @@
-// src/commands/fish.js
-
 const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const db = require('../database.js');
-const rarityXp = require('../rarity_xp_mapping');
+const { getLevelFromXp } = require('../utils/leveling.js');
+const { runFishingLoop } = require('../fishinglogic.js');
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('fish')
-        .setDescription('Cast your line for a free single catch'),
+        .setDescription('Cast your line for a fishing trip'),
+        
     async execute(interaction) {
         const userId = interaction.user.id;
         const guildId = interaction.guildId;
-        db.ensureUser(userId, guildId);
-        const equippedId = db.getEquipped(userId, guildId);
 
-        // --- ROD PROGRESSION LOGIC ---
-        const canRiver = (equippedId === 'improved_rod' || equippedId === 'carbon_fiber_rod');
-        const canOcean = (equippedId === 'carbon_fiber_rod');
-        const isFishingRod = ['flimsy_rod', 'improved_rod', 'carbon_fiber_rod'].includes(equippedId);
+        if (typeof db.ensureUser === 'function') {
+            db.ensureUser(userId, guildId);
+        }
 
-        if (!isFishingRod) {
+        // --- 1. ACTIVITY LOCK CHECK ---
+        if (typeof db.isUserBusy === 'function' && db.isUserBusy(userId, guildId)) {
             return interaction.reply({
-                content: "❌ **No Fishing Rod Equipped!**\nYou need to equip a Flimsy, Improved, or Carbon Fiber rod to fish manually.",
+                content: '❌ **You are already busy performing an activity!**',
                 flags: [64]
             });
         }
 
+        // --- 2. GEAR & LEVEL CHECKS ---
+        const equippedId = typeof db.getEquipped === 'function' ? db.getEquipped(userId, guildId) : 'flimsy_rod';
+        const currentXp = db.getSkillXP ? db.getSkillXP(userId, guildId, 'fishing') : 0;
+        const fishingLevel = getLevelFromXp ? getLevelFromXp(currentXp) : 1;
+
+        const canRiver = ['improved_rod', 'carbon_fiber_rod'].includes(equippedId);
+        const canOcean = ['carbon_fiber_rod'].includes(equippedId);
+        const isFishingRod = ['flimsy_rod', 'improved_rod', 'carbon_fiber_rod'].includes(equippedId);
+
+        if (!isFishingRod) {
+            return interaction.reply({
+                content: "❌ **No Fishing Rod Equipped!**\nYou need to equip a Flimsy, Improved, or Carbon Fiber rod to fish.",
+                flags: [64]
+            });
+        }
+
+        // --- 3. LOCATION SELECTION EMBED ---
         const embed = new EmbedBuilder()
-            .setTitle('🎣 Manual Fishing')
-            .setDescription('Select a location. Higher-tier rods unlock more areas.')
+            .setTitle('🎣 Choose a Fishing Location')
+            .setDescription('Select a location below to begin. Higher-tier rods unlock deeper waters.')
             .addFields(
-                { name: '🎒 Gear', value: `\`${equippedId.replace('_', ' ').toUpperCase()}\``, inline: true },
-                { name: '💰 Cost', value: 'FREE', inline: true }
+                { name: '🎒 Rod Equipped', value: `\`${(equippedId || 'flimsy_rod').replace('_', ' ').toUpperCase()}\``, inline: true },
+                { name: '🎣 Fishing Skill', value: `Level **${fishingLevel}**`, inline: true }
             )
             .setColor('#3498db');
+
         const buttons = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId('fish_sewer')
                 .setLabel('Sewer')
-                .setStyle(ButtonStyle.Secondary), // Everyone with a rod can Sewer
+                .setStyle(ButtonStyle.Secondary),
             new ButtonBuilder()
                 .setCustomId('fish_lake')
                 .setLabel('Lake')
-                .setStyle(ButtonStyle.Primary),   // Everyone with a rod can Lake
+                .setStyle(ButtonStyle.Primary),
             new ButtonBuilder()
                 .setCustomId('fish_river')
                 .setLabel('River')
                 .setStyle(ButtonStyle.Success)
-                .setDisabled(!canRiver),          // Improved or Carbon only
+                .setDisabled(!canRiver),
             new ButtonBuilder()
                 .setCustomId('fish_ocean')
                 .setLabel('Ocean')
                 .setStyle(ButtonStyle.Danger)
-                .setDisabled(!canOcean)           // Carbon only
+                .setDisabled(!canOcean)
         );
 
+        await interaction.reply({ embeds: [embed], components: [buttons] });
+
+        // --- 4. BUTTON COLLECTOR & DELEGATION ---
         const collector = interaction.channel.createMessageComponentCollector({
             filter: i => i.user.id === interaction.user.id,
-            time: 60000 // Collect for 1 minute
+            time: 60000
         });
 
         collector.on('collect', async i => {
             if (i.customId.startsWith('fish_')) {
                 const location = i.customId.split('_')[1];
-                const fishData = require('../../src/fish_data'); // Assuming you have a fish data file
-                const availableFish = Object.entries(fishData).filter(([id, fish]) => fish.location === location);
 
-                if (availableFish.length === 0) {
-                    return i.reply({ content: 'No fish available at this location.', ephemeral: true });
-                }
+                // Disable buttons immediately to prevent duplicate triggers
+                const disabledButtons = ActionRowBuilder.from(buttons);
+                disabledButtons.components.forEach(btn => btn.setDisabled(true));
+                await i.update({ components: [disabledButtons] });
 
-                // Randomly select a fish based on rarity weights
-                const totalWeight = availableFish.reduce((sum, [, fish]) => sum + rarityXpMapping[fish.rarity], 0);
-                let randomValue = Math.random() * totalWeight;
+                // Run the central fishing engine
+                await runFishingLoop(interaction, location, 0, { iterations: 1 });
 
-                for (const [id, fish] of availableFish) {
-                    if (randomValue < rarityXpMapping[fish.rarity]) {
-                        const xpGain = rarityXpMapping[fish.rarity];
-                        db.addXP(userId, guildId, xpGain); // Add XP to the user
-
-                        await i.reply({
-                            content: `You caught a ${fish.name} (${fish.emoji}) and gained ${xpGain} XP in Fishing!`,
-                            embeds: [
-                                new EmbedBuilder()
-                                    .setTitle('🎣 You Caught a Fish!')
-                                    .setDescription(`You landed a **${fish.name}** at the ${location}!`)
-                                    .setImage(fish.image) // Assuming each fish has an image
-                                    .setColor('#3498db')
-                            ],
-                            ephemeral: true
-                        });
-                        break;
-                    }
-                    randomValue -= rarityXpMapping[fish.rarity];
-                }
-
-                collector.stop();
+                collector.stop('completed');
             }
         });
 
-        collector.on('end', collected => {
-            if (collected.size === 0) {
-                interaction.editReply({ content: 'You took too long to choose. Try again!', components: [] });
+        collector.on('end', (collected, reason) => {
+            if (reason === 'time' && collected.size === 0) {
+                const expiredButtons = ActionRowBuilder.from(buttons);
+                expiredButtons.components.forEach(btn => btn.setDisabled(true));
+
+                interaction.editReply({
+                    content: '⏱️ You took too long to select a location.',
+                    components: [expiredButtons]
+                }).catch(() => {});
             }
         });
-
-        await interaction.reply({ embeds: [embed], components: [buttons] });
     },
 };

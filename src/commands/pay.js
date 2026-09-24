@@ -10,6 +10,7 @@ module.exports = {
 
     async execute(interaction) {
         const senderId = interaction.user.id;
+        const guildId = interaction.guildId; // <-- ADDED THIS LINE
         const target = interaction.options.getUser('target');
         const amount = interaction.options.getInteger('amount');
 

@@ -1,5 +1,3 @@
-// src/database.js
-
 const Database = require('better-sqlite3');
 const path = require('path');
 const db = new Database(path.join(__dirname, '../data.db'));
@@ -13,14 +11,21 @@ CREATE TABLE IF NOT EXISTS users (
     guild_id TEXT,
     balance INTEGER DEFAULT 1000,
     location TEXT DEFAULT 'lake',
-    equipped_id TEXT DEFAULT 'flimsy_rod',
+    equipped_id TEXT DEFAULT NULL,
+    equipped_axe_id TEXT DEFAULT NULL,
+    equipped_pickaxe_id TEXT DEFAULT NULL,
     is_fishing INTEGER DEFAULT 0,
     total_spent INTEGER DEFAULT 0,
     total_earned INTEGER DEFAULT 0,
     gambling_net_profit INTEGER DEFAULT 0,
     trip_count INTEGER DEFAULT 0,
     charter_data TEXT DEFAULT '{}',
-    xp INTEGER DEFAULT 0, -- Add this line
+    fishing_xp INTEGER DEFAULT 0,
+    woodcutting_xp INTEGER DEFAULT 0,
+    mining_xp INTEGER DEFAULT 0,
+    firemaking_xp INTEGER DEFAULT 0,
+    cooking_xp INTEGER DEFAULT 0,
+    last_worked INTEGER DEFAULT 0,
     PRIMARY KEY (user_id, guild_id)
 )
 `).run();
@@ -35,6 +40,18 @@ CREATE TABLE IF NOT EXISTS inventory (
     PRIMARY KEY (user_id, guild_id, item_id)
 )
 `).run();
+
+db.prepare(`
+CREATE TABLE IF NOT EXISTS shop (
+    guild_id TEXT,
+    item_id TEXT,
+    item_name TEXT,
+    price INTEGER,
+    description TEXT,
+    PRIMARY KEY (guild_id, item_id)
+)
+`).run();
+
 // --- MIGRATIONS ---
 const userTableInfo = db.prepare("PRAGMA table_info(users)").all();
 const userColumns = userTableInfo.map(col => col.name);
@@ -44,15 +61,33 @@ const userMigrations = [
     { name: 'gambling_net_profit', type: 'INTEGER DEFAULT 0' },
     { name: 'trip_count', type: 'INTEGER DEFAULT 0' },
     { name: 'charter_data', type: "TEXT DEFAULT '{}'" },
-    { name: 'equipped_id', type: "TEXT DEFAULT 'flimsy_rod'" },
-    { name: 'is_fishing', type: 'INTEGER DEFAULT 0' }
+    { name: 'equipped_id', type: "TEXT DEFAULT NULL" },
+    { name: 'equipped_axe_id', type: "TEXT DEFAULT NULL" },
+    { name: 'equipped_pickaxe_id', type: "TEXT DEFAULT NULL" },
+    { name: 'is_fishing', type: 'INTEGER DEFAULT 0' },
+    { name: 'fishing_xp', type: 'INTEGER DEFAULT 0' },
+    { name: 'woodcutting_xp', type: 'INTEGER DEFAULT 0' },
+    { name: 'mining_xp', type: 'INTEGER DEFAULT 0' },
+    { name: 'firemaking_xp', type: 'INTEGER DEFAULT 0' },
+    { name: 'cooking_xp', type: 'INTEGER DEFAULT 0' },
+    { name: 'last_worked', type: 'INTEGER DEFAULT 0' }
 ];
+
 userMigrations.forEach(m => {
     if (!userColumns.includes(m.name)) {
         db.prepare(`ALTER TABLE users ADD COLUMN ${m.name} ${m.type}`).run();
         console.log(`🛠️ Migration: Added '${m.name}' column to users table.`);
     }
 });
+
+// Automatic clean-up for legacy default empty strings
+db.prepare(`UPDATE users SET equipped_axe_id = NULL WHERE equipped_axe_id = '' OR equipped_axe_id = 'none'`).run();
+db.prepare(`UPDATE users SET equipped_pickaxe_id = NULL WHERE equipped_pickaxe_id = '' OR equipped_pickaxe_id = 'none'`).run();
+db.prepare(`UPDATE users SET equipped_id = NULL WHERE equipped_id = '' OR equipped_id = 'none'`).run();
+
+if (userColumns.includes('xp')) {
+    db.prepare(`UPDATE users SET fishing_xp = xp WHERE fishing_xp = 0 AND xp > 0`).run();
+}
 
 const invTableInfo = db.prepare("PRAGMA table_info(inventory)").all();
 const invColumns = invTableInfo.map(col => col.name);
@@ -62,23 +97,126 @@ if (!invColumns.includes('item_id')) {
     console.log(`🛠️ Migration: Added 'item_id' column to inventory table.`);
 }
 
-// --- FORCED DATA CLEANUP ---
-db.prepare("UPDATE users SET equipped_id = 'flimsy_rod' WHERE equipped_id = 'none' OR equipped_id = 'basic_rod' OR equipped_id IS NULL").run();
+// --- STARTUP RESET ---
+const clearAllBusyStatuses = () => {
+    const result = db.prepare("UPDATE users SET is_fishing = 0 WHERE is_fishing != 0").run();
+    if (result.changes > 0) {
+        console.log(`🧹 Reset ${result.changes} active game/activity locks on startup.`);
+    }
+    return result;
+};
+
+clearAllBusyStatuses();
 
 // --- HELPER FUNCTIONS ---
 const ensureUser = (userId, guildId) => {
-    db.prepare(`INSERT OR IGNORE INTO users (user_id, guild_id) VALUES (?, ?)`).run(userId, guildId);
+    db.prepare(`
+        INSERT INTO users (user_id, guild_id, equipped_id, equipped_axe_id, equipped_pickaxe_id) 
+        VALUES (?, ?, NULL, NULL, NULL)
+        ON CONFLICT(user_id, guild_id) DO NOTHING
+    `).run(userId, guildId);
+};
+
+// --- RESET USER DATA FUNCTION ---
+const resetUserData = (userId, guildId) => {
+    const transaction = db.transaction(() => {
+        db.prepare('DELETE FROM inventory WHERE user_id = ? AND guild_id = ?').run(userId, guildId);
+        db.prepare(`
+            UPDATE users SET 
+                balance = 1000,
+                equipped_id = NULL,
+                equipped_axe_id = NULL,
+                equipped_pickaxe_id = NULL,
+                fishing_xp = 0,
+                woodcutting_xp = 0,
+                mining_xp = 0,
+                firemaking_xp = 0,
+                cooking_xp = 0,
+                total_spent = 0,
+                total_earned = 0,
+                gambling_net_profit = 0,
+                trip_count = 0,
+                charter_data = '{}',
+                last_worked = 0
+            WHERE user_id = ? AND guild_id = ?
+        `).run(userId, guildId);
+    });
+    transaction();
+};
+
+// --- EMERGENCY WIPE FUNCTION ---
+const emergencyResetGuild = (guildId) => {
+    const transaction = db.transaction(() => {
+        db.prepare('DELETE FROM inventory WHERE guild_id = ?').run(guildId);
+        db.prepare(`
+            UPDATE users SET 
+                balance = 1000,
+                equipped_id = NULL,
+                equipped_axe_id = NULL,
+                equipped_pickaxe_id = NULL,
+                fishing_xp = 0,
+                woodcutting_xp = 0,
+                mining_xp = 0,
+                firemaking_xp = 0,
+                cooking_xp = 0,
+                total_spent = 0,
+                total_earned = 0,
+                gambling_net_profit = 0,
+                trip_count = 0,
+                charter_data = '{}',
+                last_worked = 0
+            WHERE guild_id = ?
+        `).run(guildId);
+    });
+    transaction();
+};
+
+// --- WORK COOLDOWN FUNCTIONS ---
+const getLastWorked = (userId, guildId) => {
+    ensureUser(userId, guildId);
+    const row = db.prepare('SELECT last_worked FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
+    return row ? (row.last_worked || 0) : 0;
+};
+
+const updateLastWorked = (userId, guildId, timestamp) => {
+    ensureUser(userId, guildId);
+    return db.prepare('UPDATE users SET last_worked = ? WHERE user_id = ? AND guild_id = ?').run(timestamp, userId, guildId);
+};
+
+// --- SHOP FUNCTIONS ---
+const addShopItem = (guildId, itemId, itemName, price, description) => {
+    return db.prepare(`
+        INSERT INTO shop (guild_id, item_id, item_name, price, description)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id, item_id) DO UPDATE SET
+            item_name = excluded.item_name,
+            price = excluded.price,
+            description = excluded.description
+    `).run(guildId, itemId, itemName, price, description);
+};
+
+const removeShopItem = (guildId, itemId) => {
+    return db.prepare('DELETE FROM shop WHERE guild_id = ? AND item_id = ?').run(guildId, itemId);
+};
+
+const getShopItems = (guildId) => {
+    return db.prepare('SELECT item_id, item_name, price, description FROM shop WHERE guild_id = ?').all(guildId);
 };
 
 // --- ACTIVITY LOCK FUNCTIONS ---
 const setFishingStatus = (userId, guildId, status) => {
-    return db.prepare(`UPDATE users SET is_fishing = ? WHERE user_id = ? AND guild_id = ?`).run(status, userId, guildId);
+    return db.prepare(`UPDATE users SET is_fishing = ? WHERE user_id = ? AND guild_id = ?`).run(status ? 1 : 0, userId, guildId);
+};
+
+const setBusyStatus = (userId, guildId, status) => {
+    return setFishingStatus(userId, guildId, status);
 };
 
 const isUserBusy = (userId, guildId) => {
     const row = db.prepare('SELECT is_fishing FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
     return row ? row.is_fishing === 1 : false;
 };
+
 // --- EQUIPMENT FUNCTIONS ---
 const setEquipped = (userId, guildId, itemId) => {
     return db.prepare(`UPDATE users SET equipped_id = ? WHERE user_id = ? AND guild_id = ?`).run(itemId, userId, guildId);
@@ -86,8 +224,27 @@ const setEquipped = (userId, guildId, itemId) => {
 
 const getEquipped = (userId, guildId) => {
     const row = db.prepare('SELECT equipped_id FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
-    return (row && row.equipped_id && row.equipped_id !== 'none') ? row.equipped_id : 'flimsy_rod';
+    return (row && row.equipped_id && row.equipped_id !== 'none') ? row.equipped_id : null;
 };
+
+const setEquippedAxe = (userId, guildId, axeId) => {
+    return db.prepare(`UPDATE users SET equipped_axe_id = ? WHERE user_id = ? AND guild_id = ?`).run(axeId, userId, guildId);
+};
+
+const getEquippedAxe = (userId, guildId) => {
+    const row = db.prepare('SELECT equipped_axe_id FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
+    return (row && row.equipped_axe_id && row.equipped_axe_id !== 'none') ? row.equipped_axe_id : null;
+};
+
+const setEquippedPickaxe = (userId, guildId, pickaxeId) => {
+    return db.prepare(`UPDATE users SET equipped_pickaxe_id = ? WHERE user_id = ? AND guild_id = ?`).run(pickaxeId, userId, guildId);
+};
+
+const getEquippedPickaxe = (userId, guildId) => {
+    const row = db.prepare('SELECT equipped_pickaxe_id FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
+    return (row && row.equipped_pickaxe_id && row.equipped_pickaxe_id !== 'none') ? row.equipped_pickaxe_id : null;
+};
+
 // --- BALANCE FUNCTIONS ---
 const getBalance = (userId, guildId) => {
     const row = db.prepare('SELECT balance FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
@@ -119,7 +276,7 @@ const payUser = (senderId, targetId, guildId, amount) => {
 
 // --- STATS & LOCATION ---
 const getStats = (userId, guildId) => {
-    return db.prepare('SELECT balance, total_spent, total_earned, gambling_net_profit, trip_count, charter_data, equipped_id FROM users WHERE user_id = ? AND guild_id = ?')
+    return db.prepare('SELECT balance, total_spent, total_earned, gambling_net_profit, trip_count, charter_data, equipped_id, equipped_axe_id, equipped_pickaxe_id, location FROM users WHERE user_id = ? AND guild_id = ?')
         .get(userId, guildId);
 };
 
@@ -146,15 +303,19 @@ const trackGamblingStats = (userId, guildId, amount) => {
 };
 
 // --- INVENTORY FUNCTIONS ---
-const saveCatch = (userId, guildId, item) => {
+const saveCatch = (userId, guildId, item, quantity = 1) => {
     const itemId = item.id || item;
     const itemName = item.name || item;
     return db.prepare(`
         INSERT INTO inventory (user_id, guild_id, item_id, item_name, quantity) 
-        VALUES (?, ?, ?, ?, 1)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(user_id, guild_id, item_id) 
-        DO UPDATE SET quantity = quantity + 1
-    `).run(userId, guildId, itemId, itemName);
+        DO UPDATE SET quantity = quantity + excluded.quantity
+    `).run(userId, guildId, itemId, itemName, quantity);
+};
+
+const addItemToInventory = (userId, guildId, item, quantity = 1) => {
+    return saveCatch(userId, guildId, item, quantity);
 };
 
 const getInventory = (userId, guildId) => {
@@ -213,14 +374,64 @@ const consumeItemByName = (userId, guildId, itemName, amount = 1) => {
     }
 };
 
-// --- XP FUNCTIONS ---
-const addXP = (userId, guildId, amount) => {
-    return db.prepare(`UPDATE users SET xp = xp + ? WHERE user_id = ? AND guild_id = ?`).run(amount, userId, guildId);
+// --- SKILLS & XP FUNCTIONS ---
+const validSkills = ['fishing', 'woodcutting', 'mining', 'firemaking', 'cooking'];
+
+const addSkillXP = (userId, guildId, skill, amount) => {
+    const normalizedSkill = skill ? skill.toLowerCase() : '';
+    if (!validSkills.includes(normalizedSkill)) throw new Error(`Invalid skill: ${skill}`);
+    ensureUser(userId, guildId);
+    return db.prepare(`UPDATE users SET ${normalizedSkill}_xp = ${normalizedSkill}_xp + ? WHERE user_id = ? AND guild_id = ?`).run(amount, userId, guildId);
+};
+
+const getSkillXP = (userId, guildId, skill) => {
+    const normalizedSkill = skill ? skill.toLowerCase() : '';
+    if (!validSkills.includes(normalizedSkill)) return 0;
+    ensureUser(userId, guildId);
+    const row = db.prepare(`SELECT ${normalizedSkill}_xp FROM users WHERE user_id = ? AND guild_id = ?`).get(userId, guildId);
+    return row ? (row[`${normalizedSkill}_xp`] || 0) : 0;
+};
+
+const getSkills = (userId, guildId) => {
+    ensureUser(userId, guildId);
+    return db.prepare('SELECT fishing_xp, woodcutting_xp, mining_xp, firemaking_xp, cooking_xp FROM users WHERE user_id = ? AND guild_id = ?').get(userId, guildId);
+};
+
+// Backward-compatibility alias
+const addXP = (userId, guildId, amount) => addSkillXP(userId, guildId, 'fishing', amount);
+
+// --- LEADERBOARD FUNCTION ---
+const getLeaderboard = (guildId, type = 'balance', limit = 10) => {
+    const columnMap = {
+        balance: 'balance',
+        total_earned: 'total_earned',
+        fishing: 'fishing_xp',
+        woodcutting: 'woodcutting_xp',
+        mining: 'mining_xp',
+        firemaking: 'firemaking_xp',
+        cooking: 'cooking_xp'
+    };
+
+    const targetColumn = columnMap[type] || 'balance';
+
+    return db.prepare(`
+        SELECT user_id, ${targetColumn} AS score 
+        FROM users 
+        WHERE guild_id = ? AND ${targetColumn} > 0 
+        ORDER BY ${targetColumn} DESC 
+        LIMIT ?
+    `).all(guildId, limit);
 };
 
 // --- EXPORTS ---
 module.exports = {
     ensureUser,
+    resetUserData,
+    emergencyResetGuild,
+    getLastWorked,
+    updateLastWorked,
+    addShopItem,
+    getShopItems,
     getBalance,
     getStats,
     addBalance,
@@ -230,15 +441,26 @@ module.exports = {
     getLocation,
     getEquipped,
     setEquipped,
+    getEquippedAxe,
+    setEquippedAxe,
+    getEquippedPickaxe,
+    setEquippedPickaxe,
     isUserBusy,
+    setBusyStatus,
     setFishingStatus,
+    clearAllBusyStatuses,
     recordExpenditure,
     trackGamblingStats,
     saveCatch,
+    addItemToInventory,
     getInventory,
     sellItemById,
     sellSpecificItems,
     transferItem,
     consumeItemByName,
-    addXP // Export the new function
+    addSkillXP,
+    getSkillXP,
+    getSkills,
+    addXP,
+    getLeaderboard
 };

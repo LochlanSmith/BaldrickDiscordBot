@@ -1,6 +1,7 @@
 const junkData = require('./items/junk.js');
 const treasureItems = require('./items/treasure.js');
 const db = require('./database.js');
+const { getLevelFromXp, getLevelProgress } = require('./utils/leveling.js');
 const { EmbedBuilder } = require('discord.js');
 const path = require('path');
 
@@ -28,13 +29,15 @@ async function runFishingLoop(interaction, locationInput, costInput, testConfig 
         let catchesStrings = [];      
         let rawCatches = [];    // Store the raw objects for the return results
         let totalValue = 0;
+        let totalXpGained = 0;
 
         const embed = new EmbedBuilder()
             .setTitle(`🎣 Fishing: ${location.toUpperCase()}${testConfig.isTest ? ' (TEST MODE)' : ''}`)
             .setColor(location === 'sewer' ? '#4B5320' : '#5865F2')
             .addFields(
                 { name: '💰 Total Value', value: '$0', inline: true },
-                { name: '💵 Net Profit', value: `-$${cost.toLocaleString()}`, inline: true }
+                { name: '💵 Net Profit', value: `-$${cost.toLocaleString()}`, inline: true },
+                { name: '✨ XP Earned', value: '+0 XP', inline: true }
             );
 
         await interaction.editReply({ embeds: [embed] });
@@ -122,6 +125,18 @@ async function runFishingLoop(interaction, locationInput, costInput, testConfig 
 
             if (currentItem) {
                 db.saveCatch(userId, guildId, currentItem); // Pass the whole item object to handle IDs/Names correctly
+                
+                // --- XP LOGIC INTEGRATION ---
+                const xpGained = currentItem.xp || (
+                    currentItem.rarity === 'Legendary' ? 300 :
+                    currentItem.rarity === 'Epic' ? 140 :
+                    currentItem.rarity === 'Rare' ? 65 :
+                    currentItem.rarity === 'Uncommon' ? 35 : 15
+                );
+                
+                db.addSkillXP(userId, guildId, 'fishing', xpGained);
+                totalXpGained += xpGained;
+
                 const itemValue = currentItem.value || 0;
                 const entry = `${currentItem.emoji} **${currentItem.name}** ($${itemValue})${currentItem.isTreasure ? ' ✨' : ''}`;
                 
@@ -135,7 +150,8 @@ async function runFishingLoop(interaction, locationInput, costInput, testConfig 
             const netProfit = totalValue - cost;
             embed.setFields(
                 { name: '💰 Total Value', value: `$${totalValue.toLocaleString()}`, inline: true },
-                { name: '💵 Net Profit', value: (netProfit >= 0 ? `📈 +$` : `📉 -$`) + Math.abs(netProfit).toLocaleString(), inline: true }
+                { name: '💵 Net Profit', value: (netProfit >= 0 ? `📈 +$` : `📉 -$`) + Math.abs(netProfit).toLocaleString(), inline: true },
+                { name: '✨ XP Earned', value: `+${totalXpGained.toLocaleString()} XP`, inline: true }
             );
             await interaction.editReply({ embeds: [embed] });
         }
@@ -156,17 +172,21 @@ async function runFishingLoop(interaction, locationInput, costInput, testConfig 
             finalColor = finalNet > 0 ? '#00FF00' : (finalNet < 0 ? '#FF0000' : '#FFFF00');
         }
 
+        const currentFishingXp = db.getSkillXP(userId, guildId, 'fishing');
+        const currentFishingLevel = getLevelFromXp(currentFishingXp);
+
         embed.setTitle(`✅ ${username}'s Trip Results: ${finalStatus}`)
              .setColor(finalColor)
              .setDescription(`**Location:** ${location.toUpperCase()}\n\n${catchesStrings.join('\n') || "*Bucket empty.*"}`)
-             .setFooter({ text: `Catches saved to /inventory` });
+             .setFooter({ text: `Catches saved to /inventory • Fishing Level: ${currentFishingLevel}` });
 
         // RETURN DATA for interactionCreate to use
         return { 
             embeds: [embed], 
             catches: rawCatches, 
             totalValue: totalValue,
-            netProfit: finalNet
+            netProfit: finalNet,
+            xpGained: totalXpGained
         };
 
     } catch (error) {
